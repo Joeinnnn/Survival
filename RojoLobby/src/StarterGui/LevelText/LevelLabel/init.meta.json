@@ -1,0 +1,16 @@
+{
+  "className": "TextLabel",
+  "properties": {
+    "AnchorPoint": [1, 0.5],
+    "BackgroundTransparency": 1,
+    "Font": "FredokaOne",
+    "Position": { "UDim2": [[1, -32], [0.5, -70]] },
+    "Size": { "UDim2": [[0, 220], [0, 58]] },
+    "Text": "Level 1",
+    "TextColor3": [1, 1, 1],
+    "TextScaled": true,
+    "TextXAlignment": "Right",
+    "TextYAlignment": "Center",
+    "ZIndex": 10
+  }
+}

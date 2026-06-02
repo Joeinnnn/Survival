@@ -1,0 +1,10 @@
+--!strict
+
+return {
+	STARTING_BALANCE = 0,
+	DATASTORE_NAME = "PlayerMoney_v1",
+	AUTOSAVE_INTERVAL = 60,
+	MAX_BALANCE = 999999999,
+	CURRENCY_NAME = "Credits",
+	CURRENCY_ICON_IMAGE = "rbxassetid://138300294555731",
+}

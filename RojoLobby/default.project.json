@@ -1,0 +1,60 @@
+{
+  "name": "SurvivalRNG",
+  "tree": {
+    "$className": "DataModel",
+    "$ignoreUnknownInstances": true,
+
+    "ReplicatedStorage": {
+      "$className": "ReplicatedStorage",
+      "$ignoreUnknownInstances": true,
+      "Shared": {
+        "$className": "Folder",
+        "$ignoreUnknownInstances": true,
+        "$path": "src/ReplicatedStorage/Shared"
+      },
+      "Remotes": {
+        "$className": "Folder",
+        "$ignoreUnknownInstances": true,
+        "Dash": {
+          "$className": "RemoteEvent"
+        },
+        "Weapon": {
+          "$className": "RemoteEvent"
+        },
+        "Money": {
+          "$className": "RemoteEvent"
+        },
+        "Level": {
+          "$className": "RemoteEvent"
+        },
+        "Queue": {
+          "$className": "RemoteEvent"
+        },
+        "ShopTeleport": {
+          "$className": "RemoteEvent"
+        },
+        "PlayTeleport": {
+          "$className": "RemoteEvent"
+        }
+      }
+    },
+
+    "ServerScriptService": {
+      "$className": "ServerScriptService",
+      "$ignoreUnknownInstances": true,
+      "$path": "src/ServerScriptService"
+    },
+
+    "StarterGui": {
+      "$className": "StarterGui",
+      "$ignoreUnknownInstances": true,
+      "$path": "src/StarterGui"
+    },
+
+    "StarterPlayer": {
+      "$className": "StarterPlayer",
+      "$ignoreUnknownInstances": true,
+      "$path": "src/StarterPlayer"
+    }
+  }
+}

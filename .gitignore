@@ -1,0 +1,13 @@
+# Rojo build outputs
+*.rbxl
+*.rbxlx
+*.rbxl.lock
+*.rbxlx.lock
+sourcemap.json
+
+# Local editor/system files
+.DS_Store
+Thumbs.db
+
+# Preserved nested repo metadata
+RojoLobby/.git-backup/
