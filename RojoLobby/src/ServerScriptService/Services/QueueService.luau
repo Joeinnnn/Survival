@@ -7,12 +7,10 @@ local Workspace = game:GetService("Workspace")
 
 local QueueService = {}
 
-local QUEUE_NAME = "Queue1"
 local TOUCH_PART_NAMES = { "TeleportInside", "TeloportInside" }
 local INSIDE_PART_NAME = "InsidePort"
 local EXIT_PART_NAME = "exit"
 local DISPLAY_PART_NAME = "DisplayPart"
-local ROOM_NAME = "Room 1"
 local COUNTDOWN_SECONDS = 15
 local FULL_QUEUE_COUNTDOWN_WAIT = 1 / 3
 local NORMAL_COUNTDOWN_WAIT = 1
@@ -24,26 +22,27 @@ local MAX_PLAYERS = 6
 local WAVE_ARENA_PLACE_ID = 80580115731925
 local TELEPORT_DEBUG_ENABLED = true
 
+type QueueState = {
+	model: Model,
+	displayName: string,
+	queuedPlayers: { [Player]: boolean },
+	queueOwner: Player?,
+	selectedMaxPlayers: number?,
+	countdownRemaining: number,
+	countdownRunning: boolean,
+	countdownToken: number,
+	touchConnection: RBXScriptConnection?,
+}
+
 local queueRemote: RemoteEvent?
-local queuedPlayers: { [Player]: Model } = {}
+local queueStatesByModel: { [Model]: QueueState } = {}
+local queuedStateByPlayer: { [Player]: QueueState } = {}
 local teleportingPlayers: { [Player]: boolean } = {}
 local touchDebounce: { [Player]: number } = {}
-local queueOwner: Player?
-local selectedMaxPlayers: number?
-local countdownRemaining = COUNTDOWN_SECONDS
-local countdownRunning = false
-local countdownToken = 0
 
-local function getQueueModel(): Model?
+local function getQueuesFolder(): Instance?
 	local lobby = Workspace:FindFirstChild("Lobby")
-	local queuesFolder = lobby and lobby:FindFirstChild("Queues")
-	local queue = queuesFolder and queuesFolder:FindFirstChild(QUEUE_NAME)
-
-	if queue and queue:IsA("Model") then
-		return queue
-	end
-
-	return nil
+	return lobby and lobby:FindFirstChild("Queues")
 end
 
 local function getPart(queue: Model, partName: string): BasePart?
@@ -110,10 +109,20 @@ local function movePlayerToPart(player: Player, targetPart: BasePart)
 	character:PivotTo(targetPart.CFrame + Vector3.new(0, 3, 0))
 end
 
-local function getQueuedPlayerList(): { Player }
+local function getQueueNumber(queue: Model): number?
+	local numberText = queue.Name:match("^Queue(%d+)$")
+	return if numberText then tonumber(numberText) else nil
+end
+
+local function getDisplayName(queue: Model): string
+	local queueNumber = getQueueNumber(queue)
+	return if queueNumber then `Room {queueNumber}` else queue.Name
+end
+
+local function getQueuedPlayerList(state: QueueState): { Player }
 	local players: { Player } = {}
 
-	for player in queuedPlayers do
+	for player in state.queuedPlayers do
 		table.insert(players, player)
 	end
 
@@ -124,41 +133,33 @@ local function getQueuedPlayerList(): { Player }
 	return players
 end
 
-local function getQueueCount(): number
+local function getQueueCount(state: QueueState): number
 	local count = 0
 
-	for _ in queuedPlayers do
+	for _ in state.queuedPlayers do
 		count += 1
 	end
 
 	return count
 end
 
-local function updateDisplay(queue: Model?)
-	if not queue then
-		queue = getQueueModel()
-	end
-
-	if not queue then
-		return
-	end
-
-	local label = getDisplayLabel(queue)
+local function updateDisplay(state: QueueState)
+	local label = getDisplayLabel(state.model)
 	if not label then
 		return
 	end
 
-	if selectedMaxPlayers then
-		label.Text = `{ROOM_NAME}\n{getQueueCount()}/{selectedMaxPlayers}\n{countdownRemaining}s`
-	elseif queueOwner then
-		label.Text = `{ROOM_NAME}\nChoosing...`
+	if state.selectedMaxPlayers then
+		label.Text = `{state.displayName}\n{getQueueCount(state)}/{state.selectedMaxPlayers}\n{state.countdownRemaining}s`
+	elseif state.queueOwner then
+		label.Text = `{state.displayName}\nChoosing...`
 	else
-		label.Text = ROOM_NAME
+		label.Text = state.displayName
 	end
 end
 
-local function fireQueuePlayers(action: string, payload: any?)
-	for _, player in getQueuedPlayerList() do
+local function fireQueuePlayers(state: QueueState, action: string, payload: any?)
+	for _, player in getQueuedPlayerList(state) do
 		if queueRemote then
 			queueRemote:FireClient(player, action, payload)
 		end
@@ -175,12 +176,13 @@ local function getPlayerDebugList(players: { Player }): string
 	return table.concat(names, ", ")
 end
 
-local function debugTeleport(message: string, players: { Player }?)
+local function debugTeleport(state: QueueState?, message: string, players: { Player }?)
 	if not TELEPORT_DEBUG_ENABLED then
 		return
 	end
 
-	local formattedMessage = `[QueueTeleportDebug] {message}`
+	local prefix = if state then `[QueueTeleportDebug:{state.model.Name}]` else "[QueueTeleportDebug]"
+	local formattedMessage = `{prefix} {message}`
 	warn(formattedMessage)
 
 	if not queueRemote then
@@ -191,8 +193,8 @@ local function debugTeleport(message: string, players: { Player }?)
 		for _, player in players do
 			queueRemote:FireClient(player, "TeleportDebug", formattedMessage)
 		end
-	else
-		fireQueuePlayers("TeleportDebug", formattedMessage)
+	elseif state then
+		fireQueuePlayers(state, "TeleportDebug", formattedMessage)
 	end
 end
 
@@ -203,127 +205,129 @@ local function hideQueueGuis(player: Player)
 	end
 end
 
-local function resetQueue(queue: Model?)
-	countdownToken += 1
-	countdownRunning = false
-	countdownRemaining = COUNTDOWN_SECONDS
-	selectedMaxPlayers = nil
-	queueOwner = nil
-	updateDisplay(queue)
+local function resetQueue(state: QueueState)
+	state.countdownToken += 1
+	state.countdownRunning = false
+	state.countdownRemaining = COUNTDOWN_SECONDS
+	state.selectedMaxPlayers = nil
+	state.queueOwner = nil
+	updateDisplay(state)
 end
 
-local function appointQueueOwner()
-	if queueOwner and queuedPlayers[queueOwner] then
+local function appointQueueOwner(state: QueueState)
+	if state.queueOwner and state.queuedPlayers[state.queueOwner] then
 		return
 	end
 
-	queueOwner = getQueuedPlayerList()[1]
-	if queueOwner and not selectedMaxPlayers and queueRemote then
-		queueRemote:FireClient(queueOwner, "ShowPlayerAmount")
+	state.queueOwner = getQueuedPlayerList(state)[1]
+	if state.queueOwner and not state.selectedMaxPlayers and queueRemote then
+		queueRemote:FireClient(state.queueOwner, "ShowPlayerAmount")
 	end
 end
 
-local function teleportQueuedPlayers(queue: Model)
-	local playersToTeleport = getQueuedPlayerList()
+local function teleportQueuedPlayers(state: QueueState)
+	local playersToTeleport = getQueuedPlayerList(state)
 	if #playersToTeleport == 0 then
-		debugTeleport("Teleport cancelled: no players were queued.")
-		resetQueue(queue)
+		debugTeleport(state, "Teleport cancelled: no players were queued.")
+		resetQueue(state)
 		return
 	end
 
 	if WAVE_ARENA_PLACE_ID == 0 then
-		debugTeleport("Teleport cancelled: WAVE_ARENA_PLACE_ID is still 0.", playersToTeleport)
+		debugTeleport(state, "Teleport cancelled: WAVE_ARENA_PLACE_ID is still 0.", playersToTeleport)
 		return
 	end
 
 	debugTeleport(
+		state,
 		`Starting teleport. CurrentPlaceId={game.PlaceId}, TargetPlaceId={WAVE_ARENA_PLACE_ID}, JobId={game.JobId}, Players={#playersToTeleport}, PlayerList={getPlayerDebugList(playersToTeleport)}`,
 		playersToTeleport
 	)
 
 	if game.PlaceId == WAVE_ARENA_PLACE_ID then
-		debugTeleport("Warning: TargetPlaceId is the same as the current lobby place id. This usually means the script is pointing at the lobby instead of Wave Arena.", playersToTeleport)
+		debugTeleport(state, "Warning: TargetPlaceId is the same as the current lobby place id. This usually means the script is pointing at the lobby instead of Wave Arena.", playersToTeleport)
 	end
 
-	fireQueuePlayers("HideLeave", nil)
-	fireQueuePlayers("HidePlayerAmount", nil)
+	fireQueuePlayers(state, "HideLeave", nil)
+	fireQueuePlayers(state, "HidePlayerAmount", nil)
 
-	local exitPart = getPart(queue, EXIT_PART_NAME)
+	local exitPart = getPart(state.model, EXIT_PART_NAME)
 	if not exitPart then
-		debugTeleport(`Could not find {QUEUE_NAME}.{EXIT_PART_NAME}. Players will teleport without being moved out first.`, playersToTeleport)
+		debugTeleport(state, `Could not find {state.model.Name}.{EXIT_PART_NAME}. Players will teleport without being moved out first.`, playersToTeleport)
 	end
 
 	for _, player in playersToTeleport do
 		teleportingPlayers[player] = true
-		queuedPlayers[player] = nil
+		state.queuedPlayers[player] = nil
+		queuedStateByPlayer[player] = nil
 
 		if exitPart then
 			movePlayerToPart(player, exitPart)
 		end
 	end
 
-	debugTeleport(`Players removed from queue and moved to exit. Waiting {TELEPORT_EXIT_WAIT_SECONDS}s before teleport.`, playersToTeleport)
-	resetQueue(queue)
+	debugTeleport(state, `Players removed from queue and moved to exit. Waiting {TELEPORT_EXIT_WAIT_SECONDS}s before teleport.`, playersToTeleport)
+	resetQueue(state)
 	task.wait(TELEPORT_EXIT_WAIT_SECONDS)
 
 	local success, err = pcall(function()
 		local teleportOptions = Instance.new("TeleportOptions")
 		teleportOptions.ShouldReserveServer = true
 
-		debugTeleport("Calling TeleportService:TeleportAsync with ShouldReserveServer=true.", playersToTeleport)
+		debugTeleport(state, "Calling TeleportService:TeleportAsync with ShouldReserveServer=true.", playersToTeleport)
 		TeleportService:TeleportAsync(WAVE_ARENA_PLACE_ID, playersToTeleport, teleportOptions)
 	end)
 
 	if not success then
-		debugTeleport(`TeleportAsync threw an error: {err}`, playersToTeleport)
+		debugTeleport(state, `TeleportAsync threw an error: {err}`, playersToTeleport)
 		for _, player in playersToTeleport do
 			teleportingPlayers[player] = nil
 		end
 	else
-		debugTeleport("TeleportAsync call finished without throwing an immediate error.", playersToTeleport)
+		debugTeleport(state, "TeleportAsync call finished without throwing an immediate error.", playersToTeleport)
 	end
 end
 
-local function startCountdown(queue: Model)
-	if countdownRunning or not selectedMaxPlayers then
+local function startCountdown(state: QueueState)
+	if state.countdownRunning or not state.selectedMaxPlayers then
 		return
 	end
 
-	countdownToken += 1
-	local token = countdownToken
-	countdownRunning = true
-	countdownRemaining = COUNTDOWN_SECONDS
+	state.countdownToken += 1
+	local token = state.countdownToken
+	state.countdownRunning = true
+	state.countdownRemaining = COUNTDOWN_SECONDS
 
 	task.spawn(function()
-		while token == countdownToken and selectedMaxPlayers and getQueueCount() > 0 and countdownRemaining > 0 do
-			updateDisplay(queue)
-			local waitTime = if getQueueCount() >= selectedMaxPlayers then FULL_QUEUE_COUNTDOWN_WAIT else NORMAL_COUNTDOWN_WAIT
+		while token == state.countdownToken and state.selectedMaxPlayers and getQueueCount(state) > 0 and state.countdownRemaining > 0 do
+			updateDisplay(state)
+			local waitTime = if getQueueCount(state) >= state.selectedMaxPlayers then FULL_QUEUE_COUNTDOWN_WAIT else NORMAL_COUNTDOWN_WAIT
 			task.wait(waitTime)
 
-			if token ~= countdownToken or not selectedMaxPlayers or getQueueCount() <= 0 then
+			if token ~= state.countdownToken or not state.selectedMaxPlayers or getQueueCount(state) <= 0 then
 				break
 			end
 
-			countdownRemaining = math.max(0, countdownRemaining - 1)
-			updateDisplay(queue)
+			state.countdownRemaining = math.max(0, state.countdownRemaining - 1)
+			updateDisplay(state)
 		end
 
-		if token ~= countdownToken then
+		if token ~= state.countdownToken then
 			return
 		end
 
-		countdownRunning = false
+		state.countdownRunning = false
 
-		if selectedMaxPlayers and getQueueCount() > 0 then
-			teleportQueuedPlayers(queue)
+		if state.selectedMaxPlayers and getQueueCount(state) > 0 then
+			teleportQueuedPlayers(state)
 		else
-			resetQueue(queue)
+			resetQueue(state)
 		end
 	end)
 end
 
-local function enterQueue(player: Player, queue: Model)
-	if queuedPlayers[player] or teleportingPlayers[player] then
+local function enterQueue(player: Player, state: QueueState)
+	if queuedStateByPlayer[player] or teleportingPlayers[player] then
 		return
 	end
 
@@ -333,28 +337,29 @@ local function enterQueue(player: Player, queue: Model)
 	end
 	touchDebounce[player] = now
 
-	if selectedMaxPlayers and getQueueCount() >= selectedMaxPlayers then
+	if state.selectedMaxPlayers and getQueueCount(state) >= state.selectedMaxPlayers then
 		return
 	end
 
-	if queueOwner and not selectedMaxPlayers then
+	if state.queueOwner and not state.selectedMaxPlayers then
 		return
 	end
 
-	local insidePart = getPart(queue, INSIDE_PART_NAME)
+	local insidePart = getPart(state.model, INSIDE_PART_NAME)
 	if not insidePart then
-		warn(`QueueService could not find {QUEUE_NAME}.{INSIDE_PART_NAME}.`)
+		warn(`QueueService could not find {state.model.Name}.{INSIDE_PART_NAME}.`)
 		return
 	end
 
-	queuedPlayers[player] = queue
+	state.queuedPlayers[player] = true
+	queuedStateByPlayer[player] = state
 	movePlayerToPart(player, insidePart)
-	appointQueueOwner()
-	updateDisplay(queue)
+	appointQueueOwner(state)
+	updateDisplay(state)
 
 	if queueRemote then
 		queueRemote:FireClient(player, "ShowLeave")
-		if player == queueOwner and not selectedMaxPlayers then
+		if player == state.queueOwner and not state.selectedMaxPlayers then
 			queueRemote:FireClient(player, "ShowPlayerAmount")
 		else
 			queueRemote:FireClient(player, "HidePlayerAmount")
@@ -363,46 +368,132 @@ local function enterQueue(player: Player, queue: Model)
 end
 
 local function leaveQueue(player: Player)
-	local queue = queuedPlayers[player]
-	if not queue then
+	local state = queuedStateByPlayer[player]
+	if not state then
 		return
 	end
 
-	local exitPart = getPart(queue, EXIT_PART_NAME)
+	local exitPart = getPart(state.model, EXIT_PART_NAME)
 	if not exitPart then
-		warn(`QueueService could not find {QUEUE_NAME}.{EXIT_PART_NAME}.`)
+		warn(`QueueService could not find {state.model.Name}.{EXIT_PART_NAME}.`)
 		return
 	end
 
-	queuedPlayers[player] = nil
+	state.queuedPlayers[player] = nil
+	queuedStateByPlayer[player] = nil
 	movePlayerToPart(player, exitPart)
 
 	hideQueueGuis(player)
 
-	if getQueueCount() == 0 then
-		resetQueue(queue)
+	if getQueueCount(state) == 0 then
+		resetQueue(state)
 		return
 	end
 
-	appointQueueOwner()
-	updateDisplay(queue)
+	appointQueueOwner(state)
+	updateDisplay(state)
 end
 
 local function selectMaxPlayers(player: Player, amount: number)
-	local queue = queuedPlayers[player]
-	if not queue or player ~= queueOwner or selectedMaxPlayers then
+	local state = queuedStateByPlayer[player]
+	if not state or player ~= state.queueOwner or state.selectedMaxPlayers then
 		return
 	end
 
-	selectedMaxPlayers = math.clamp(math.floor(amount), MIN_PLAYERS, MAX_PLAYERS)
-	countdownRemaining = COUNTDOWN_SECONDS
+	state.selectedMaxPlayers = math.clamp(math.floor(amount), MIN_PLAYERS, MAX_PLAYERS)
+	state.countdownRemaining = COUNTDOWN_SECONDS
 
 	if queueRemote then
 		queueRemote:FireClient(player, "HidePlayerAmount")
 	end
 
-	updateDisplay(queue)
-	startCountdown(queue)
+	updateDisplay(state)
+	startCountdown(state)
+end
+
+local function createRoom(player: Player, config: any)
+	local maxPlayers = MIN_PLAYERS
+
+	if typeof(config) == "table" and typeof(config.maxPlayers) == "number" then
+		maxPlayers = config.maxPlayers
+	elseif typeof(config) == "number" then
+		maxPlayers = config
+	end
+
+	selectMaxPlayers(player, maxPlayers)
+end
+
+local function createQueueState(queue: Model): QueueState
+	return {
+		model = queue,
+		displayName = getDisplayName(queue),
+		queuedPlayers = {},
+		queueOwner = nil,
+		selectedMaxPlayers = nil,
+		countdownRemaining = COUNTDOWN_SECONDS,
+		countdownRunning = false,
+		countdownToken = 0,
+		touchConnection = nil,
+	}
+end
+
+local function setupQueue(queue: Model)
+	if queueStatesByModel[queue] then
+		return
+	end
+
+	local state = createQueueState(queue)
+	queueStatesByModel[queue] = state
+	updateDisplay(state)
+
+	local touchPart = getTouchPart(queue)
+	if not touchPart then
+		warn(`QueueService could not find {queue.Name}.TeleportInside or {queue.Name}.TeloportInside.`)
+		return
+	end
+
+	state.touchConnection = touchPart.Touched:Connect(function(hit)
+		local player = getPlayerFromTouch(hit)
+		if player then
+			enterQueue(player, state)
+		end
+	end)
+end
+
+local function setupExistingQueues()
+	local queuesFolder = getQueuesFolder()
+	if not queuesFolder then
+		warn("QueueService could not find Workspace.Lobby.Queues.")
+		return nil
+	end
+
+	local queues = {}
+	for _, child in queuesFolder:GetChildren() do
+		if child:IsA("Model") then
+			table.insert(queues, child)
+		end
+	end
+
+	table.sort(queues, function(a: Model, b: Model)
+		local aNumber = getQueueNumber(a)
+		local bNumber = getQueueNumber(b)
+
+		if aNumber and bNumber then
+			return aNumber < bNumber
+		end
+
+		return a.Name < b.Name
+	end)
+
+	for _, queue in queues do
+		setupQueue(queue)
+	end
+
+	if #queues == 0 then
+		warn("QueueService could not find any queue models inside Workspace.Lobby.Queues.")
+	end
+
+	return queuesFolder
 end
 
 function QueueService.init()
@@ -414,53 +505,45 @@ function QueueService.init()
 			leaveQueue(player)
 		elseif action == "SelectMaxPlayers" and typeof(value) == "number" then
 			selectMaxPlayers(player, value)
+		elseif action == "CreateRoom" then
+			createRoom(player, value)
 		end
 	end)
 
 	Players.PlayerRemoving:Connect(function(player)
-		local queue = queuedPlayers[player]
-		queuedPlayers[player] = nil
-		teleportingPlayers[player] = nil
-		touchDebounce[player] = nil
-
-		if queue then
-			if getQueueCount() == 0 then
-				resetQueue(queue)
+		local state = queuedStateByPlayer[player]
+		if state then
+			state.queuedPlayers[player] = nil
+			if getQueueCount(state) == 0 then
+				resetQueue(state)
 			else
-				appointQueueOwner()
-				updateDisplay(queue)
+				appointQueueOwner(state)
+				updateDisplay(state)
 			end
 		end
+
+		queuedStateByPlayer[player] = nil
+		teleportingPlayers[player] = nil
+		touchDebounce[player] = nil
 	end)
 
 	TeleportService.TeleportInitFailed:Connect(function(player, teleportResult, errorMessage, placeId)
 		teleportingPlayers[player] = nil
 		debugTeleport(
+			nil,
 			`TeleportInitFailed for {player.Name}({player.UserId}). Result={teleportResult}, PlaceId={placeId}, Error={errorMessage}`,
 			{ player }
 		)
 	end)
 
-	local queue = getQueueModel()
-	if not queue then
-		warn("QueueService could not find Workspace.Lobby.Queues.Queue1.")
-		return
+	local queuesFolder = setupExistingQueues()
+	if queuesFolder then
+		queuesFolder.ChildAdded:Connect(function(child)
+			if child:IsA("Model") then
+				setupQueue(child)
+			end
+		end)
 	end
-
-	updateDisplay(queue)
-
-	local touchPart = getTouchPart(queue)
-	if not touchPart then
-		warn("QueueService could not find Queue1.TeleportInside or Queue1.TeloportInside.")
-		return
-	end
-
-	touchPart.Touched:Connect(function(hit)
-		local player = getPlayerFromTouch(hit)
-		if player then
-			enterQueue(player, queue)
-		end
-	end)
 end
 
 return QueueService

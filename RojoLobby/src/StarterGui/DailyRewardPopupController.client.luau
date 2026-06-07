@@ -1,10 +1,12 @@
 --!strict
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
+local dailyRewardRemote = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("DailyReward") :: RemoteFunction
 
 print("DailyRewardPopupController is running.")
 
@@ -46,6 +48,7 @@ end
 local tweenInfo = TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 local activeTweens: { Tween } = {}
 local isOpen = false
+local isClaiming = false
 
 dailyRewardPopup.Enabled = false
 for _, popupObject in popupObjects do
@@ -83,6 +86,123 @@ local function tweenPopup(shouldOpen: boolean)
 			end)
 		end
 	end
+end
+
+local function findDayOneButton(): GuiButton?
+	local popupOpenFrame = dailyRewardPopup:FindFirstChild("DailyRewardPopupOpen", true)
+	local searchRoot = popupOpenFrame or dailyRewardPopup
+	local dayOne = searchRoot:FindFirstChild("Day1", true)
+
+	if dayOne and dayOne:IsA("GuiButton") then
+		return dayOne
+	end
+
+	if dayOne and dayOne:IsA("GuiObject") then
+		for _, descendant in dayOne:GetDescendants() do
+			if descendant:IsA("GuiButton") then
+				return descendant
+			end
+		end
+	end
+
+	warn("DailyRewardPopupController could not find a Day1 GuiButton or a GuiButton inside Day1.")
+	return nil
+end
+
+local function findOrCreateStatusLabel(): TextLabel
+	local popupOpenFrame = dailyRewardPopup:FindFirstChild("DailyRewardPopupOpen", true)
+	local parent = if popupOpenFrame and popupOpenFrame:IsA("GuiObject") then popupOpenFrame else dailyRewardPopup
+
+	for _, name in { "DailyRewardMessage", "RewardMessage", "ClaimMessage", "Status" } do
+		local existing = parent:FindFirstChild(name, true)
+		if existing and existing:IsA("TextLabel") then
+			return existing
+		end
+	end
+
+	local label = Instance.new("TextLabel")
+	label.Name = "DailyRewardMessage"
+	label.AnchorPoint = Vector2.new(0.5, 1)
+	label.BackgroundTransparency = 1
+	label.Position = UDim2.fromScale(0.5, 0.95)
+	label.Size = UDim2.fromScale(0.86, 0.12)
+	label.Font = Enum.Font.GothamBold
+	label.Text = ""
+	label.TextColor3 = Color3.fromRGB(255, 255, 255)
+	label.TextScaled = true
+	label.TextStrokeTransparency = 0.35
+	label.Parent = parent
+
+	return label
+end
+
+local dayOneButton = findDayOneButton()
+local statusLabel = findOrCreateStatusLabel()
+
+local function setDayOneAvailable(canClaim: boolean, message: string?)
+	if dayOneButton then
+		dayOneButton.Active = canClaim
+		dayOneButton.AutoButtonColor = canClaim
+	end
+
+	if message and message ~= "" then
+		statusLabel.Text = message
+	end
+end
+
+local function applyRewardState(result: any)
+	if type(result) ~= "table" then
+		return
+	end
+
+	local canClaimDay1 = result.canClaimDay1 == true
+	local claimed = result.claimed == true
+
+	if claimed then
+		setDayOneAvailable(false, if result.message ~= "" then result.message else "Day 1 reward already claimed.")
+	elseif not canClaimDay1 then
+		setDayOneAvailable(false, if result.message ~= "" then result.message else "Day 1 reward is no longer available.")
+	else
+		setDayOneAvailable(true, "")
+	end
+end
+
+task.spawn(function()
+	local success, result = pcall(function()
+		return dailyRewardRemote:InvokeServer("GetState")
+	end)
+
+	if success then
+		applyRewardState(result)
+	else
+		warn(`DailyRewardPopupController could not load reward state: {result}`)
+	end
+end)
+
+if dayOneButton then
+	dayOneButton.Activated:Connect(function()
+		if isClaiming then
+			return
+		end
+
+		isClaiming = true
+		statusLabel.Text = "Claiming..."
+		setDayOneAvailable(false)
+
+		local success, result = pcall(function()
+			return dailyRewardRemote:InvokeServer("ClaimDay1")
+		end)
+
+		isClaiming = false
+
+		if success then
+			applyRewardState(result)
+		else
+			warn(`DailyRewardPopupController could not claim Day1 reward: {result}`)
+			statusLabel.Text = "Could not claim reward. Please try again."
+			setDayOneAvailable(true)
+		end
+	end)
 end
 
 local connectedOpenButton = false

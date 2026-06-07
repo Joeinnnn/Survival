@@ -24,6 +24,9 @@
         "Money": {
           "$className": "RemoteEvent"
         },
+        "DailyReward": {
+          "$className": "RemoteFunction"
+        },
         "Level": {
           "$className": "RemoteEvent"
         },

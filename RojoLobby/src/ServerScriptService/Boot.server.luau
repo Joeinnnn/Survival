@@ -7,9 +7,10 @@ local INIT_ORDER = {
 	"ShopTeleportService",
 	"PlayTeleportService",
 	"MoneyService",
+	"WeaponService",
+	"DailyRewardService",
 	"LevelService",
 	"DashService",
-	"WeaponService",
 }
 
 local serviceModules: { [string]: ModuleScript } = {}

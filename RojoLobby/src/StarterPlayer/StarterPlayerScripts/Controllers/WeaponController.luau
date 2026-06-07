@@ -10,6 +10,9 @@ local WeaponConfig = require(ReplicatedStorage.Shared.Constants.Weapon)
 local WeaponController = {}
 
 local ACTION_RELOAD = "SurvivalRNG_ReloadRifle"
+local WEAPON_GRIP_NAME = "M4LocalGrip"
+local WEAPON_GRIP_OFFSET = CFrame.new(0, -0.9, -0.35) * CFrame.Angles(math.rad(-90), 0, math.rad(90))
+
 local player = Players.LocalPlayer
 local mouse = player:GetMouse()
 
@@ -20,6 +23,7 @@ local firing = false
 local ammo = WeaponConfig.MAGAZINE_SIZE
 local reserve = WeaponConfig.RESERVE_AMMO
 local holdTrack: AnimationTrack?
+local connectedTools: { [Tool]: boolean } = {}
 
 local function getHumanoid(): Humanoid?
 	local character = player.Character
@@ -63,6 +67,58 @@ local function stopHoldAnimation()
 	end
 end
 
+local function findRightHand(character: Model): BasePart?
+	local rightHand = character:FindFirstChild("RightHand")
+	if rightHand and rightHand:IsA("BasePart") then
+		return rightHand
+	end
+
+	local rightArm = character:FindFirstChild("Right Arm")
+	if rightArm and rightArm:IsA("BasePart") then
+		return rightArm
+	end
+
+	return nil
+end
+
+local function removeLocalGrip(character: Model?)
+	if not character then
+		return
+	end
+
+	for _, descendant in character:GetDescendants() do
+		if descendant:IsA("Motor6D") and descendant.Name == WEAPON_GRIP_NAME then
+			descendant:Destroy()
+		end
+	end
+end
+
+local function attachLocalWeapon(tool: Tool)
+	local character = player.Character
+	if not character or tool.Parent ~= character then
+		return
+	end
+
+	local hand = findRightHand(character)
+	local handle = tool:FindFirstChild("Handle")
+	if not (hand and handle and handle:IsA("BasePart")) then
+		return
+	end
+
+	removeLocalGrip(character)
+	handle.CFrame = hand.CFrame * WEAPON_GRIP_OFFSET
+
+	local grip = Instance.new("Motor6D")
+	grip.Name = WEAPON_GRIP_NAME
+	grip.Part0 = hand
+	grip.Part1 = handle
+	grip.C0 = WEAPON_GRIP_OFFSET
+	grip.C1 = CFrame.identity
+	grip.Parent = hand
+
+	print("WeaponController attached", tool:GetFullName(), "to", hand:GetFullName())
+end
+
 local function playHoldAnimation()
 	stopHoldAnimation()
 	holdTrack = loadAnimation(WeaponConfig.ANIMATION_IDS.Hold, Enum.AnimationPriority.Action, true)
@@ -80,6 +136,47 @@ local function playOneShotAnimation(animationId: string)
 	track:Play(0.05)
 	track.Ended:Once(function()
 		track:Destroy()
+	end)
+end
+
+local function connectWeaponTool(tool: Tool)
+	if connectedTools[tool] then
+		return
+	end
+
+	connectedTools[tool] = true
+
+	tool.Equipped:Connect(function()
+		equipped = true
+		reloading = false
+		attachLocalWeapon(tool)
+		playHoldAnimation()
+	end)
+
+	tool.Unequipped:Connect(function()
+		equipped = false
+		reloading = false
+		firing = false
+		removeLocalGrip(player.Character)
+		stopHoldAnimation()
+	end)
+end
+
+local function scanForWeaponTools(container: Instance?)
+	if not container then
+		return
+	end
+
+	for _, child in container:GetChildren() do
+		if child:IsA("Tool") and child.Name == WeaponConfig.TOOL_NAME then
+			connectWeaponTool(child)
+		end
+	end
+
+	container.ChildAdded:Connect(function(child)
+		if child:IsA("Tool") and child.Name == WeaponConfig.TOOL_NAME then
+			connectWeaponTool(child)
+		end
 	end)
 end
 
@@ -197,13 +294,20 @@ function WeaponController.init()
 	UserInputService.InputBegan:Connect(onInputBegan)
 	UserInputService.InputEnded:Connect(onInputEnded)
 	weaponRemote.OnClientEvent:Connect(onServerEvent)
+	scanForWeaponTools(player:WaitForChild("Backpack"))
 
-	player.CharacterAdded:Connect(function()
+	player.CharacterAdded:Connect(function(character)
 		equipped = false
 		reloading = false
 		firing = false
+		removeLocalGrip(character)
 		stopHoldAnimation()
+		scanForWeaponTools(character)
 	end)
+
+	if player.Character then
+		scanForWeaponTools(player.Character)
+	end
 end
 
 return WeaponController
